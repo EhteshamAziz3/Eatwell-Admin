@@ -1,6 +1,7 @@
 import axios from 'axios';
+import { useAudioPlayer } from 'expo-audio';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   RefreshControl,
@@ -86,11 +87,11 @@ const timeText = (s?: string) => {
   return Number.isNaN(d.getTime())
     ? 'Time unavailable'
     : d.toLocaleString('en-IN', {
-        day: '2-digit',
-        month: 'short',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
 };
 
 export default function DashboardScreen() {
@@ -102,6 +103,42 @@ export default function DashboardScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [alertOrder, setAlertOrder] = useState<Order | null>(null);
+
+  const hasInitializedRef = useRef(false);
+  const knownOnlineIdsRef = useRef<Set<string>>(new Set());
+
+  const player = useAudioPlayer(
+    require('../../assets/new-order.wav'),
+  );
+
+  useEffect(() => {
+    player.loop = true;
+  }, [player]);
+
+  const stopRing = useCallback(() => {
+    try {
+      player.pause();
+      player.seekTo(0);
+    } catch (err) {
+      console.error('Stop ring error:', err);
+    }
+    setAlertOrder(null);
+  }, [player]);
+
+  const triggerRing = useCallback(
+    (latestNewOrder: Order) => {
+      setAlertOrder(latestNewOrder);
+      try {
+        player.loop = true;
+        player.seekTo(0);
+        player.play();
+      } catch (err) {
+        console.error('Play ring error:', err);
+      }
+    },
+    [player],
+  );
 
   // ==========================================
   // FETCH ORDERS FROM DATABASE
@@ -140,7 +177,36 @@ export default function DashboardScreen() {
           );
         }
 
-        setOrders(res.data.orders);
+        const fetchedOrders = res.data.orders;
+        const onlineOrders = fetchedOrders.filter(
+          o => orderType(o) === 'online' && Boolean(o._id),
+        );
+
+        if (!hasInitializedRef.current) {
+          onlineOrders.forEach(o =>
+            knownOnlineIdsRef.current.add(o._id),
+          );
+          hasInitializedRef.current = true;
+        } else {
+          const brandNewOnline = onlineOrders.filter(
+            o => !knownOnlineIdsRef.current.has(o._id),
+          );
+
+          brandNewOnline.forEach(o =>
+            knownOnlineIdsRef.current.add(o._id),
+          );
+
+          if (brandNewOnline.length > 0) {
+            const newest = [...brandNewOnline].sort(
+              (a, b) =>
+                new Date(b.createdAt || 0).getTime() -
+                new Date(a.createdAt || 0).getTime(),
+            )[0];
+            triggerRing(newest);
+          }
+        }
+
+        setOrders(fetchedOrders);
         setLastUpdated(new Date());
         setError('');
       } catch (e) {
@@ -159,9 +225,8 @@ export default function DashboardScreen() {
           if (!silent) {
             setError(
               e.response?.data?.message ||
-                `Unable to load orders (${
-                  e.response?.status || 'Network error'
-                }).`,
+              `Unable to load orders (${e.response?.status || 'Network error'
+              }).`,
             );
           }
         } else if (!silent) {
@@ -176,7 +241,7 @@ export default function DashboardScreen() {
         setRefreshing(false);
       }
     },
-    [token, router],
+    [token, router, triggerRing],
   );
 
   // ==========================================
@@ -268,21 +333,22 @@ export default function DashboardScreen() {
   const onlinePct =
     data.totalRevenue > 0
       ? Math.round(
-          (data.onlineRevenue / data.totalRevenue) * 100,
-        )
+        (data.onlineRevenue / data.totalRevenue) * 100,
+      )
       : 0;
 
   const offlinePct =
     data.totalRevenue > 0
       ? Math.round(
-          (data.offlineRevenue / data.totalRevenue) * 100,
-        )
+        (data.offlineRevenue / data.totalRevenue) * 100,
+      )
       : 0;
 
   const go = (path: string) =>
     router.push(path as any);
 
   const logout = async () => {
+    stopRing();
     await useAuthStore.getState().logout();
     router.replace('/login');
   };
@@ -294,6 +360,31 @@ export default function DashboardScreen() {
   return (
     <View style={s.container}>
       <StatusBar barStyle="dark-content" />
+
+      {alertOrder ? (
+        <View style={s.ringBanner}>
+          <View style={{ flex: 1 }}>
+            <Text style={s.ringTitle}>
+              🔔 NEW ONLINE ORDER #{alertOrder._id.slice(-7).toUpperCase()}
+            </Text>
+
+            <Text style={s.ringSub}>
+              {money(Number(alertOrder.totalAmount || 0))} ·{' '}
+              {alertOrder.user?.name || 'Customer'}
+            </Text>
+          </View>
+
+          <TouchableOpacity
+            style={s.stopRingBtn}
+            activeOpacity={0.85}
+            onPress={stopRing}
+          >
+            <Text style={s.stopRingText}>
+              STOP RING
+            </Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       <ScrollView
         showsVerticalScrollIndicator={false}
@@ -736,9 +827,9 @@ export default function DashboardScreen() {
             <Text style={s.syncText}>
               {lastUpdated
                 ? `Last synced ${lastUpdated.toLocaleTimeString('en-IN', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}`
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}`
                 : 'Waiting for sync'}
             </Text>
 
@@ -1030,12 +1121,51 @@ const s = StyleSheet.create({
 
   header: {
     paddingHorizontal: 22,
-    paddingTop: 22,
+    paddingTop: 62,
     paddingBottom: 19,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
+
+  ringBanner: {
+    marginHorizontal: 16,
+    marginTop: 12,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: C.red,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    elevation: 10,
+  },
+
+  ringTitle: {
+    color: C.white,
+    fontSize: 12,
+    fontWeight: '900',
+  },
+
+  ringSub: {
+    color: C.white,
+    fontSize: 10,
+    marginTop: 4,
+    fontWeight: '700',
+  },
+
+  stopRingBtn: {
+    backgroundColor: C.white,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+
+  stopRingText: {
+    color: C.red,
+    fontSize: 10,
+    fontWeight: '900',
+  },
+
 
   eyebrow: {
     color: C.orangeDark,
