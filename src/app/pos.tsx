@@ -7,6 +7,7 @@ import {
   Animated,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -693,6 +694,117 @@ export default function PosBillingScreen() {
       await Print.printAsync({ html });
     } catch (err: any) {
       Alert.alert('Print unavailable', err?.message || 'Could not open the print dialog.');
+    }
+  };
+
+  // ----------------------------------------
+  // SEND BILL TO WHATSAPP
+  // ----------------------------------------
+
+  const sendBillToWhatsApp = async (order: PosOrder) => {
+    const rawDigits = (order.customerPhone || '').replace(/\D/g, '');
+    const phoneWithCode =
+      rawDigits.length === 10
+        ? `91${rawDigits}`
+        : rawDigits.length >= 11
+          ? rawDigits
+          : '';
+
+    if (!phoneWithCode) {
+      Alert.alert(
+        'Phone number missing',
+        'Is bill mein valid customer mobile number nahi hai.'
+      );
+      return;
+    }
+
+    const totalQty = (order.items || []).reduce(
+      (sum, item) => sum + Number(item.quantity || 0),
+      0
+    );
+    
+    const topLine = '✨━━━━━━━━━━━━━━━━━━━━✨';
+    const divider = '━━━━━━━━━━━━━━━━━━━━━━';
+    const dotLine = '• • • • • • • • • • • • • • • • • •';
+    
+    const diningType = String(order.diningType || 'DINE_IN').replace(/_/g, ' ');
+    const orderType = String(order.orderType || 'POS').replace(/_/g, ' ');
+    const paymentStatus = String(order.paymentStatus || 'PAID').toUpperCase();
+    
+    const statusBadge =
+      paymentStatus === 'PAID'
+        ? '🟢 PAID'
+        : paymentStatus === 'PENDING'
+        ? '🟡 PENDING'
+        : `🔴 ${paymentStatus}`;
+    
+    const itemsBlock = (order.items || [])
+      .map(
+        (item, idx) =>
+          `🔸 *${idx + 1}. ${item.name}*\n` +
+          `     ▫️ ${item.quantity} × ${money(item.price)}  =  *${money(item.itemTotal)}*`
+      )
+      .join('\n\n');
+    
+    const customerLines = [
+      order.customerName ? `👤 *Customer:*  ${order.customerName}` : null,
+      order.customerPhone ? `📱 *Phone:*  ${order.customerPhone}` : null,
+    ].filter((line): line is string => line !== null);
+    
+    const message = [
+      topLine,
+      `🍽️  *E A T W E L L*  🍽️`,
+      `_Good Food. Good Mood._`,
+      topLine,
+      ``,
+      `🎉 *ORDER SUCCESSFUL!* ✅`,
+      `_Your order has been placed successfully._`,
+      ``,
+      divider,
+      `📋 *ORDER DETAILS*`,
+      divider,
+      `🧾 *Bill No:*  \`${order.orderNumber}\``,
+      `📅 *Date:*  ${formatDate(order.createdAt)}`,
+      `🏷️ *Type:*  ${diningType}  |  ${orderType}`,
+      ...customerLines,
+      ``,
+      divider,
+      `🛒 *YOUR ITEMS*  _(${totalQty} ${totalQty === 1 ? 'qty' : 'qty'})_`,
+      divider,
+      ``,
+      itemsBlock,
+      ``,
+      dotLine,
+      `💵 *Subtotal:*  ${money(order.subtotal ?? order.totalAmount)}`,
+      `💳 *Payment:*  ${order.paymentMethod}  •  ${statusBadge}`,
+      dotLine,
+      ``,
+      `💎 *TOTAL AMOUNT* 💎`,
+      `👉  *${money(order.totalAmount)}*  👈`,
+      ``,
+      topLine,
+      `🙏 *Thank you for ordering from EatWell!*`,
+      `_We hope you enjoy every bite. See you again soon!_ 😋`,
+      `⭐⭐⭐⭐⭐`,
+      topLine,
+    ].join('\n');
+
+    const encoded = encodeURIComponent(message);
+    const appUrl = `whatsapp://send?phone=${phoneWithCode}&text=${encoded}`;
+    const webUrl = `https://wa.me/${phoneWithCode}?text=${encoded}`;
+
+    try {
+      const canOpenApp = await Linking.canOpenURL(appUrl);
+      await Linking.openURL(canOpenApp ? appUrl : webUrl);
+    } catch {
+      try {
+        await Linking.openURL(webUrl);
+      } catch {
+        Alert.alert(
+          'WhatsApp unavailable',
+          'WhatsApp open nahi ho paaya. Kripya check karein ki WhatsApp installed hai.'
+        );
+      }
     }
   };
 
@@ -1418,6 +1530,20 @@ export default function PosBillingScreen() {
                 </View>
               )}
             </ScrollView>
+
+            {lastOrder?.customerPhone ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.whatsappButton,
+                  pressed && styles.pressedDim,
+                ]}
+                onPress={() => lastOrder && sendBillToWhatsApp(lastOrder)}
+              >
+                <Text style={styles.whatsappButtonText}>
+                  📲  Send Bill to WhatsApp
+                </Text>
+              </Pressable>
+            ) : null}
 
             <View style={styles.receiptActionRow}>
               <Pressable
@@ -3319,6 +3445,21 @@ const styles = StyleSheet.create({
     color: C.ink,
     fontSize: 26,
     lineHeight: 28,
+  },
+
+  whatsappButton: {
+    marginTop: 14,
+    minHeight: 50,
+    borderRadius: 15,
+    backgroundColor: '#16A34A',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  whatsappButtonText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '900',
   },
 
   historySearchBox: {

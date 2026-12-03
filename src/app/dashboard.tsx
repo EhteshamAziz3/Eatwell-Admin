@@ -17,6 +17,7 @@ import {
 } from 'react-native';
 
 import api, { API_BASE_URL } from '../services/api';
+import { registerAdminPushToken } from '../services/pushNotifications';
 import { useAuthStore } from '../store/auth';
 
 type Order = {
@@ -141,6 +142,8 @@ export default function DashboardScreen() {
   const modalScale = useRef(new Animated.Value(0.88)).current;
   const modalOpacity = useRef(new Animated.Value(0)).current;
   const pulseAnim = useRef(new Animated.Value(1)).current;
+
+  const pushedTokenForSessionRef = useRef<string | null>(null);
 
   const player = useAudioPlayer(
     require('../../assets/new-order.wav'),
@@ -341,12 +344,17 @@ export default function DashboardScreen() {
     useCallback(() => {
       fetchOrders();
 
+      if (token && pushedTokenForSessionRef.current !== token) {
+        pushedTokenForSessionRef.current = token;
+        void registerAdminPushToken(token);
+      }
+
       const timer = setInterval(() => {
         fetchOrders(false, true);
       }, 15000);
 
       return () => clearInterval(timer);
-    }, [fetchOrders]),
+    }, [fetchOrders, token]),
   );
 
   // ==========================================
