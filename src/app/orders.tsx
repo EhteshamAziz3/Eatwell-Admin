@@ -92,6 +92,8 @@ type OrdersResponse = {
   message?: string;
 };
 
+type SectionTab = 'active' | 'history';
+
 // ==========================================
 // CONSTANTS
 // ==========================================
@@ -113,6 +115,18 @@ const C = {
   border: '#ECEBE6',
   dark: '#242522',
 };
+
+const ACTIVE_STATUSES: OrderStatus[] = [
+  'pending',
+  'confirmed',
+  'preparing',
+  'out_for_delivery',
+];
+
+const HISTORY_STATUSES: OrderStatus[] = [
+  'delivered',
+  'cancelled',
+];
 
 const FILTERS = [
   { label: 'All Orders', value: 'all' },
@@ -185,6 +199,23 @@ const getNextStatuses = (
   }
 };
 
+const getQuickActionLabel = (status: OrderStatus) => {
+  switch (status) {
+    case 'confirmed':
+      return 'Confirm Order';
+    case 'preparing':
+      return 'Start Preparing';
+    case 'out_for_delivery':
+      return 'Out for Delivery';
+    case 'delivered':
+      return 'Mark Delivered';
+    case 'cancelled':
+      return 'Cancel';
+    default:
+      return titleCase(status);
+  }
+};
+
 // ==========================================
 // MAIN SCREEN
 // ==========================================
@@ -199,6 +230,7 @@ export default function OrdersScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
 
+  const [sectionTab, setSectionTab] = useState<SectionTab>('active');
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<string>('all');
 
@@ -302,48 +334,22 @@ export default function OrdersScreen() {
   );
 
   // ========================================
-  // FILTER AND SEARCH
-  // ========================================
-
-  const filteredOrders = useMemo(() => {
-    let result = [...orders];
-
-    if (filter !== 'all') {
-      result = result.filter(
-        order => order.orderStatus === filter,
-      );
-    }
-
-    const query = search.trim().toLowerCase();
-
-    if (query) {
-      result = result.filter(order => {
-        const id = order._id.toLowerCase();
-        const name = order.user?.name?.toLowerCase() || '';
-        const phone = order.user?.phone || '';
-
-        return (
-          id.includes(query) ||
-          name.includes(query) ||
-          phone.includes(query)
-        );
-      });
-    }
-
-    return result.sort(
-      (a, b) =>
-        new Date(b.createdAt || 0).getTime() -
-        new Date(a.createdAt || 0).getTime(),
-    );
-  }, [orders, filter, search]);
-
-  // ========================================
-  // ORDER COUNTS
+  // COUNTS
   // ========================================
 
   const counts = useMemo(() => {
+    const activeCount = orders.filter(o =>
+      ACTIVE_STATUSES.includes(o.orderStatus),
+    ).length;
+
+    const historyCount = orders.filter(o =>
+      HISTORY_STATUSES.includes(o.orderStatus),
+    ).length;
+
     return {
       all: orders.length,
+      activeTab: activeCount,
+      historyTab: historyCount,
 
       pending: orders.filter(
         o => o.orderStatus === 'pending',
@@ -370,6 +376,50 @@ export default function OrdersScreen() {
       ).length,
     };
   }, [orders]);
+
+  // ========================================
+  // FILTER AND SEARCH
+  // ========================================
+
+  const filteredOrders = useMemo(() => {
+    let result = [...orders];
+
+    if (filter !== 'all') {
+      result = result.filter(
+        order => order.orderStatus === filter,
+      );
+    } else if (sectionTab === 'active') {
+      result = result.filter(order =>
+        ACTIVE_STATUSES.includes(order.orderStatus),
+      );
+    } else if (sectionTab === 'history') {
+      result = result.filter(order =>
+        HISTORY_STATUSES.includes(order.orderStatus),
+      );
+    }
+
+    const query = search.trim().toLowerCase();
+
+    if (query) {
+      result = result.filter(order => {
+        const id = order._id.toLowerCase();
+        const name = order.user?.name?.toLowerCase() || '';
+        const phone = order.user?.phone || '';
+
+        return (
+          id.includes(query) ||
+          name.includes(query) ||
+          phone.includes(query)
+        );
+      });
+    }
+
+    return result.sort(
+      (a, b) =>
+        new Date(b.createdAt || 0).getTime() -
+        new Date(a.createdAt || 0).getTime(),
+    );
+  }, [orders, sectionTab, filter, search]);
 
   // ========================================
   // UPDATE ORDER STATUS
@@ -411,7 +461,9 @@ export default function OrdersScreen() {
           ),
         );
 
-        setSelectedOrder(updatedOrder);
+        setSelectedOrder(prev =>
+          prev && prev._id === order._id ? updatedOrder : prev,
+        );
       } catch (err) {
         console.error('Status update error:', err);
 
@@ -492,7 +544,9 @@ export default function OrdersScreen() {
           ),
         );
 
-        setSelectedOrder(updatedOrder);
+        setSelectedOrder(prev =>
+          prev && prev._id === order._id ? updatedOrder : prev,
+        );
 
         Alert.alert(
           'Payment updated',
@@ -529,13 +583,14 @@ export default function OrdersScreen() {
     );
   };
 
-  // ========================================
-  // LOGOUT
-  // ========================================
-
-  const logout = async () => {
-    await useAuthStore.getState().logout();
-    router.replace('/login');
+  const handleSelectFilter = (value: string) => {
+    setFilter(value);
+    if (value !== 'all') {
+      const isHistory = HISTORY_STATUSES.includes(
+        value as OrderStatus,
+      );
+      setSectionTab(isHistory ? 'history' : 'active');
+    }
   };
 
   // ========================================
@@ -556,7 +611,7 @@ export default function OrdersScreen() {
           />
         }
         contentContainerStyle={{
-          paddingBottom: 40,
+          paddingBottom: 44,
         }}
       >
         {/* HEADER */}
@@ -572,7 +627,7 @@ export default function OrdersScreen() {
             </Text>
 
             <Text style={s.subtitle}>
-              Manage your customer orders
+              Manage active orders & order history
             </Text>
           </View>
 
@@ -590,11 +645,11 @@ export default function OrdersScreen() {
           <View style={s.summaryTop}>
             <View>
               <Text style={s.summaryLabel}>
-                TOTAL ORDERS
+                ACTIVE ORDERS NOW
               </Text>
 
               <Text style={s.summaryNumber}>
-                {orders.length}
+                {counts.activeTab}
               </Text>
             </View>
 
@@ -617,11 +672,63 @@ export default function OrdersScreen() {
             />
 
             <SummaryItem
-              label="Delivered"
-              value={counts.delivered}
+              label="History"
+              value={counts.historyTab}
               color="#71D9A6"
             />
           </View>
+        </View>
+
+        {/* ACTIVE ORDERS vs ORDER HISTORY TABS */}
+
+        <View style={s.sectionTabsRow}>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={[
+              s.sectionTabBtn,
+              sectionTab === 'active' && filter === 'all' && s.sectionTabActive,
+            ]}
+            onPress={() => {
+              setSectionTab('active');
+              setFilter('all');
+            }}
+          >
+            <Text
+              style={[
+                s.sectionTabText,
+                sectionTab === 'active' &&
+                  filter === 'all' &&
+                  s.sectionTabTextActive,
+              ]}
+            >
+              Active Orders ({counts.activeTab})
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={[
+              s.sectionTabBtn,
+              sectionTab === 'history' &&
+                filter === 'all' &&
+                s.sectionTabActive,
+            ]}
+            onPress={() => {
+              setSectionTab('history');
+              setFilter('all');
+            }}
+          >
+            <Text
+              style={[
+                s.sectionTabText,
+                sectionTab === 'history' &&
+                  filter === 'all' &&
+                  s.sectionTabTextActive,
+              ]}
+            >
+              Order History ({counts.historyTab})
+            </Text>
+          </TouchableOpacity>
         </View>
 
         {/* SEARCH */}
@@ -651,7 +758,7 @@ export default function OrdersScreen() {
         {/* FILTERS */}
 
         <Text style={s.filterHeading}>
-          ORDER STATUS
+          FILTER BY STATUS
         </Text>
 
         <ScrollView
@@ -670,7 +777,7 @@ export default function OrdersScreen() {
             return (
               <TouchableOpacity
                 key={item.value}
-                onPress={() => setFilter(item.value)}
+                onPress={() => handleSelectFilter(item.value)}
                 style={[
                   s.filterButton,
                   active && s.filterActive,
@@ -710,9 +817,11 @@ export default function OrdersScreen() {
         <View style={s.listHeader}>
           <View>
             <Text style={s.listTitle}>
-              {filter === 'all'
-                ? 'All Orders'
-                : titleCase(filter)}
+              {filter !== 'all'
+                ? titleCase(filter)
+                : sectionTab === 'active'
+                  ? 'Active Orders'
+                  : 'Order History'}
             </Text>
 
             <Text style={s.listSubtitle}>
@@ -775,16 +884,21 @@ export default function OrdersScreen() {
             <Text style={{ fontSize: 42 }}>📭</Text>
 
             <Text style={s.emptyTitle}>
-              No orders found
+              {sectionTab === 'active' && filter === 'all'
+                ? 'No active orders right now'
+                : 'No orders found'}
             </Text>
 
             <Text style={s.emptySubtitle}>
-              Try changing your filter or search.
+              {sectionTab === 'active' && filter === 'all'
+                ? 'New incoming orders will appear here automatically.'
+                : 'Try changing your tab, filter or search.'}
             </Text>
 
             <TouchableOpacity
               style={s.resetButton}
               onPress={() => {
+                setSectionTab('active');
                 setFilter('all');
                 setSearch('');
               }}
@@ -1267,6 +1381,9 @@ function OrderCard({
               style={[
                 s.cardActionButton,
                 status === 'cancelled' && s.cardCancelButton,
+                status === 'preparing' && s.cardPrepareButton,
+                status === 'out_for_delivery' && s.cardDeliveryButton,
+                status === 'delivered' && s.cardDeliverButton,
               ]}
               onPress={() => onStatusChange(status)}
             >
@@ -1274,9 +1391,7 @@ function OrderCard({
                 <ActivityIndicator size="small" color={C.white} />
               ) : (
                 <Text style={s.cardActionText}>
-                  {status === 'cancelled'
-                    ? 'Cancel'
-                    : titleCase(status)}
+                  {getQuickActionLabel(status)}
                 </Text>
               )}
             </TouchableOpacity>
@@ -1424,9 +1539,9 @@ const s = StyleSheet.create({
   },
 
   header: {
-    paddingHorizontal: 21,
-    paddingTop: 52,
-    paddingBottom: 19,
+    paddingHorizontal: 20,
+    paddingTop: 48,
+    paddingBottom: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1441,20 +1556,20 @@ const s = StyleSheet.create({
 
   heading: {
     color: C.ink,
-    fontSize: 29,
+    fontSize: 28,
     fontWeight: '900',
-    marginTop: 5,
+    marginTop: 4,
   },
 
   subtitle: {
     color: C.muted,
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 4,
   },
 
   backButton: {
-    width: 43,
-    height: 43,
+    width: 44,
+    height: 44,
     borderRadius: 14,
     backgroundColor: C.white,
     alignItems: 'center',
@@ -1465,13 +1580,13 @@ const s = StyleSheet.create({
 
   backText: {
     color: C.ink,
-    fontSize: 30,
-    marginTop: -5,
+    fontSize: 28,
+    marginTop: -4,
   },
 
   summaryCard: {
     marginHorizontal: 20,
-    padding: 19,
+    padding: 18,
     borderRadius: 22,
     backgroundColor: C.dark,
   },
@@ -1491,14 +1606,14 @@ const s = StyleSheet.create({
 
   summaryNumber: {
     color: C.white,
-    fontSize: 37,
+    fontSize: 36,
     fontWeight: '900',
-    marginTop: 5,
+    marginTop: 4,
   },
 
   summaryIcon: {
-    width: 52,
-    height: 52,
+    width: 50,
+    height: 50,
     borderRadius: 16,
     backgroundColor: '#393A33',
     alignItems: 'center',
@@ -1509,8 +1624,8 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     borderTopWidth: 1,
     borderTopColor: '#45463E',
-    paddingTop: 15,
-    marginTop: 15,
+    paddingTop: 14,
+    marginTop: 14,
   },
 
   summaryItem: {
@@ -1537,15 +1652,50 @@ const s = StyleSheet.create({
 
   summaryItemLabel: {
     color: '#BFC0B9',
-    fontSize: 9,
-    marginTop: 4,
+    fontSize: 10,
+    marginTop: 3,
+  },
+
+  sectionTabsRow: {
+    flexDirection: 'row',
+    marginHorizontal: 20,
+    marginTop: 16,
+    padding: 5,
+    borderRadius: 15,
+    backgroundColor: C.white,
+    borderWidth: 1,
+    borderColor: C.border,
+    gap: 6,
+  },
+
+  sectionTabBtn: {
+    flex: 1,
+    paddingVertical: 11,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  sectionTabActive: {
+    backgroundColor: C.dark,
+  },
+
+  sectionTabText: {
+    color: C.muted,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+
+  sectionTabTextActive: {
+    color: C.white,
+    fontWeight: '900',
   },
 
   searchBox: {
     marginHorizontal: 20,
-    marginTop: 20,
+    marginTop: 14,
     paddingHorizontal: 14,
-    height: 51,
+    minHeight: 50,
     backgroundColor: C.white,
     borderRadius: 14,
     borderWidth: 1,
@@ -1556,15 +1706,15 @@ const s = StyleSheet.create({
   },
 
   searchIcon: {
-    fontSize: 25,
+    fontSize: 22,
     color: C.muted,
   },
 
   searchInput: {
     flex: 1,
     color: C.ink,
-    fontSize: 11,
-    paddingVertical: 0,
+    fontSize: 13,
+    paddingVertical: 8,
   },
 
   clearSearch: {
@@ -1579,7 +1729,7 @@ const s = StyleSheet.create({
     fontWeight: '900',
     letterSpacing: 1.2,
     marginHorizontal: 22,
-    marginTop: 24,
+    marginTop: 18,
     marginBottom: 10,
   },
 
@@ -1592,9 +1742,9 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    paddingHorizontal: 12,
+    paddingHorizontal: 13,
     paddingVertical: 10,
-    borderRadius: 11,
+    borderRadius: 12,
     backgroundColor: C.white,
     borderWidth: 1,
     borderColor: C.border,
@@ -1607,7 +1757,7 @@ const s = StyleSheet.create({
 
   filterText: {
     color: C.muted,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
   },
 
@@ -1618,7 +1768,7 @@ const s = StyleSheet.create({
   filterCount: {
     backgroundColor: C.bg,
     paddingHorizontal: 6,
-    paddingVertical: 3,
+    paddingVertical: 2,
     borderRadius: 6,
   },
 
@@ -1628,7 +1778,7 @@ const s = StyleSheet.create({
 
   filterCountText: {
     color: C.muted,
-    fontSize: 8,
+    fontSize: 9,
     fontWeight: '900',
   },
 
@@ -1638,8 +1788,8 @@ const s = StyleSheet.create({
 
   listHeader: {
     marginHorizontal: 21,
-    marginTop: 26,
-    marginBottom: 13,
+    marginTop: 22,
+    marginBottom: 12,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -1653,12 +1803,12 @@ const s = StyleSheet.create({
 
   listSubtitle: {
     color: C.muted,
-    fontSize: 10,
-    marginTop: 4,
+    fontSize: 11,
+    marginTop: 3,
   },
 
   refreshButton: {
-    paddingHorizontal: 11,
+    paddingHorizontal: 12,
     paddingVertical: 8,
     backgroundColor: C.orangeSoft,
     borderRadius: 9,
@@ -1666,14 +1816,14 @@ const s = StyleSheet.create({
 
   refreshText: {
     color: C.orangeDark,
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: '900',
   },
 
   orderCard: {
     marginHorizontal: 20,
-    marginBottom: 12,
-    padding: 15,
+    marginBottom: 14,
+    padding: 16,
     borderRadius: 18,
     backgroundColor: C.white,
     borderWidth: 1,
@@ -1689,31 +1839,31 @@ const s = StyleSheet.create({
 
   orderId: {
     color: C.ink,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '900',
   },
 
   orderDate: {
     color: C.muted,
-    fontSize: 9,
-    marginTop: 5,
+    fontSize: 10,
+    marginTop: 4,
   },
 
   statusBadge: {
-    paddingHorizontal: 9,
+    paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
   },
 
   statusBadgeText: {
-    fontSize: 8,
+    fontSize: 9,
     fontWeight: '900',
   },
 
   cardDivider: {
     height: 1,
     backgroundColor: C.border,
-    marginVertical: 13,
+    marginVertical: 12,
   },
 
   customerRow: {
@@ -1723,8 +1873,8 @@ const s = StyleSheet.create({
   },
 
   customerIcon: {
-    width: 37,
-    height: 37,
+    width: 38,
+    height: 38,
     borderRadius: 12,
     backgroundColor: C.bg,
     alignItems: 'center',
@@ -1733,14 +1883,14 @@ const s = StyleSheet.create({
 
   customerName: {
     color: C.ink,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '900',
   },
 
   customerPhone: {
     color: C.muted,
-    fontSize: 9,
-    marginTop: 4,
+    fontSize: 10,
+    marginTop: 3,
   },
 
   orderTotal: {
@@ -1750,27 +1900,27 @@ const s = StyleSheet.create({
   },
 
   itemsPreview: {
-    marginTop: 14,
-    padding: 11,
+    marginTop: 12,
+    padding: 12,
     backgroundColor: C.bg,
-    borderRadius: 11,
+    borderRadius: 12,
+    gap: 4,
   },
 
   previewItem: {
     color: C.ink,
-    fontSize: 10,
-    marginBottom: 5,
+    fontSize: 11,
   },
 
   moreItems: {
     color: C.orangeDark,
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: '900',
-    marginTop: 3,
+    marginTop: 2,
   },
 
   cardFooter: {
-    marginTop: 13,
+    marginTop: 12,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -1780,18 +1930,18 @@ const s = StyleSheet.create({
     color: C.muted,
     fontSize: 8,
     fontWeight: '900',
-    marginBottom: 5,
+    marginBottom: 4,
   },
 
   paymentBadge: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 7,
     alignSelf: 'flex-start',
   },
 
   paymentBadgeText: {
-    fontSize: 8,
+    fontSize: 9,
     fontWeight: '900',
   },
 
@@ -1804,7 +1954,7 @@ const s = StyleSheet.create({
 
   detailsText: {
     color: C.orangeDark,
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: '900',
   },
 
@@ -1812,16 +1962,30 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
-    marginTop: 13,
+    marginTop: 14,
   },
 
   cardActionButton: {
-    flexGrow: 1,
+    flex: 1,
+    minWidth: '45%',
     backgroundColor: C.dark,
-    borderRadius: 9,
-    paddingHorizontal: 10,
-    paddingVertical: 10,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
     alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  cardPrepareButton: {
+    backgroundColor: C.orangeDark,
+  },
+
+  cardDeliveryButton: {
+    backgroundColor: C.blue,
+  },
+
+  cardDeliverButton: {
+    backgroundColor: C.green,
   },
 
   cardCancelButton: {
@@ -1830,7 +1994,7 @@ const s = StyleSheet.create({
 
   cardActionText: {
     color: C.white,
-    fontSize: 9,
+    fontSize: 11,
     fontWeight: '900',
   },
 
@@ -1842,7 +2006,7 @@ const s = StyleSheet.create({
 
   muted: {
     color: C.muted,
-    fontSize: 11,
+    fontSize: 12,
   },
 
   errorBox: {
@@ -1860,7 +2024,7 @@ const s = StyleSheet.create({
 
   errorMessage: {
     color: C.ink,
-    fontSize: 10,
+    fontSize: 11,
     marginTop: 7,
   },
 
@@ -1874,7 +2038,7 @@ const s = StyleSheet.create({
 
   retryText: {
     color: C.red,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '900',
   },
 
@@ -1897,29 +2061,29 @@ const s = StyleSheet.create({
 
   emptySubtitle: {
     color: C.muted,
-    fontSize: 10,
+    fontSize: 11,
     marginTop: 6,
     textAlign: 'center',
   },
 
   resetButton: {
     backgroundColor: C.dark,
-    borderRadius: 9,
-    paddingHorizontal: 15,
+    borderRadius: 10,
+    paddingHorizontal: 16,
     paddingVertical: 10,
     marginTop: 16,
   },
 
   resetText: {
     color: C.white,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '900',
   },
 
   footer: {
     textAlign: 'center',
     color: C.muted,
-    fontSize: 8,
+    fontSize: 9,
     letterSpacing: 1,
     fontWeight: '800',
     marginTop: 20,
@@ -1944,15 +2108,15 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingBottom: 18,
+    paddingBottom: 16,
     borderBottomWidth: 1,
     borderBottomColor: C.border,
-    marginBottom: 10,
+    marginBottom: 8,
   },
 
   modalEyebrow: {
     color: C.orangeDark,
-    fontSize: 8,
+    fontSize: 9,
     fontWeight: '900',
     letterSpacing: 1.2,
   },
@@ -1961,7 +2125,7 @@ const s = StyleSheet.create({
     color: C.ink,
     fontSize: 20,
     fontWeight: '900',
-    marginTop: 5,
+    marginTop: 4,
   },
 
   closeButton: {
@@ -1989,7 +2153,7 @@ const s = StyleSheet.create({
     fontSize: 9,
     fontWeight: '900',
     letterSpacing: 1,
-    marginBottom: 12,
+    marginBottom: 10,
   },
 
   detailStatusRow: {
@@ -2001,7 +2165,7 @@ const s = StyleSheet.create({
 
   detailDate: {
     color: C.muted,
-    fontSize: 9,
+    fontSize: 10,
     flexShrink: 1,
     textAlign: 'right',
   },
@@ -2015,12 +2179,12 @@ const s = StyleSheet.create({
 
   detailLabel: {
     color: C.muted,
-    fontSize: 10,
+    fontSize: 11,
   },
 
   detailValue: {
     color: C.ink,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
     textAlign: 'right',
     flexShrink: 1,
@@ -2028,13 +2192,13 @@ const s = StyleSheet.create({
 
   addressText: {
     color: C.ink,
-    fontSize: 11,
+    fontSize: 12,
     lineHeight: 19,
   },
 
   addressExtra: {
     color: C.muted,
-    fontSize: 10,
+    fontSize: 11,
     marginTop: 5,
   },
 
@@ -2053,19 +2217,19 @@ const s = StyleSheet.create({
 
   itemName: {
     color: C.ink,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
   },
 
   itemQuantity: {
     color: C.muted,
-    fontSize: 9,
-    marginTop: 4,
+    fontSize: 10,
+    marginTop: 3,
   },
 
   itemPrice: {
     color: C.ink,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '900',
   },
 
@@ -2080,7 +2244,7 @@ const s = StyleSheet.create({
 
   totalLabel: {
     color: C.ink,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '900',
   },
 
@@ -2107,7 +2271,7 @@ const s = StyleSheet.create({
 
   screenshotButtonText: {
     color: C.blue,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '900',
   },
 
@@ -2127,7 +2291,7 @@ const s = StyleSheet.create({
 
   verifyText: {
     color: C.white,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '900',
   },
 
@@ -2141,7 +2305,7 @@ const s = StyleSheet.create({
 
   failText: {
     color: C.red,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '900',
   },
 
@@ -2159,13 +2323,13 @@ const s = StyleSheet.create({
 
   statusActionText: {
     color: C.white,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '900',
   },
 
   completedMessage: {
     color: C.green,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
   },
 

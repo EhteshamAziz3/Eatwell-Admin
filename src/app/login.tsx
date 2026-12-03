@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 
 import api from '../services/api';
+import { registerAdminPushToken } from '../services/pushNotifications';
 import { AdminUser, useAuthStore } from '../store/auth';
 
 interface LoginResponse {
@@ -77,6 +78,8 @@ export default function LoginScreen() {
             await useAuthStore.getState().setAuth(data.token, data.user);
 
             console.log('STEP 5: Session saved');
+
+            await registerAdminPushToken(data.token);
 
             setLoading(false);
 

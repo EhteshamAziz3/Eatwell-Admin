@@ -4,6 +4,9 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Image,
+  Modal,
   RefreshControl,
   ScrollView,
   StatusBar,
@@ -13,17 +16,28 @@ import {
   View,
 } from 'react-native';
 
-import api from '../services/api';
+import api, { API_BASE_URL } from '../services/api';
 import { useAuthStore } from '../store/auth';
 
 type Order = {
   _id: string;
   createdAt?: string;
+  subtotal?: number;
+  deliveryFee?: number;
   totalAmount?: number;
   orderStatus?: string;
   paymentStatus?: string;
   paymentMethod?: string;
+  paymentScreenshot?: string;
   orderType?: 'online' | 'offline' | string;
+  deliveryAddress?: {
+    label?: string;
+    fullAddress?: string;
+    landmark?: string;
+    city?: string;
+    state?: string;
+    pincode?: string;
+  };
   items?: {
     name?: string;
     quantity?: number;
@@ -32,6 +46,7 @@ type Order = {
   user?: {
     name?: string;
     phone?: string;
+    email?: string;
   } | null;
 };
 
@@ -40,6 +55,8 @@ type OrdersResponse = {
   orders: Order[];
   message?: string;
 };
+
+const SERVER_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
 
 const C = {
   bg: '#F6F5F2',
@@ -87,11 +104,17 @@ const timeText = (s?: string) => {
   return Number.isNaN(d.getTime())
     ? 'Time unavailable'
     : d.toLocaleString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+};
+
+const resolveScreenshotUrl = (raw?: string) => {
+  if (!raw) return null;
+  if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+  return `${SERVER_ORIGIN}${raw.startsWith('/') ? '' : '/'}${raw}`;
 };
 
 export default function DashboardScreen() {
@@ -103,10 +126,21 @@ export default function DashboardScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+
+  // New Order Popup States
   const [alertOrder, setAlertOrder] = useState<Order | null>(null);
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const [showScreenshot, setShowScreenshot] = useState(false);
+  const [actionLoading, setActionLoading] = useState<'confirmed' | 'cancelled' | null>(null);
+  const [popupFeedback, setPopupFeedback] = useState('');
 
   const hasInitializedRef = useRef(false);
   const knownOnlineIdsRef = useRef<Set<string>>(new Set());
+
+  // Popup Animations
+  const modalScale = useRef(new Animated.Value(0.88)).current;
+  const modalOpacity = useRef(new Animated.Value(0)).current;
+  const pulseAnim = useRef(new Animated.Value(1)).current;
 
   const player = useAudioPlayer(
     require('../../assets/new-order.wav'),
@@ -116,19 +150,48 @@ export default function DashboardScreen() {
     player.loop = true;
   }, [player]);
 
-  const stopRing = useCallback(() => {
+  const stopAudioOnly = useCallback(() => {
     try {
       player.pause();
       player.seekTo(0);
     } catch (err) {
       console.error('Stop ring error:', err);
     }
-    setAlertOrder(null);
   }, [player]);
+
+  const closePopup = useCallback(() => {
+    stopAudioOnly();
+    setAlertOrder(null);
+    setDetailsExpanded(false);
+    setShowScreenshot(false);
+    setActionLoading(null);
+    setPopupFeedback('');
+  }, [stopAudioOnly]);
 
   const triggerRing = useCallback(
     (latestNewOrder: Order) => {
       setAlertOrder(latestNewOrder);
+      setDetailsExpanded(false);
+      setShowScreenshot(false);
+      setPopupFeedback('');
+
+      modalScale.setValue(0.88);
+      modalOpacity.setValue(0);
+
+      Animated.parallel([
+        Animated.spring(modalScale, {
+          toValue: 1,
+          friction: 7,
+          tension: 70,
+          useNativeDriver: true,
+        }),
+        Animated.timing(modalOpacity, {
+          toValue: 1,
+          duration: 220,
+          useNativeDriver: true,
+        }),
+      ]).start();
+
       try {
         player.loop = true;
         player.seekTo(0);
@@ -137,8 +200,33 @@ export default function DashboardScreen() {
         console.error('Play ring error:', err);
       }
     },
-    [player],
+    [player, modalScale, modalOpacity],
   );
+
+  useEffect(() => {
+    if (!alertOrder) {
+      pulseAnim.setValue(1);
+      return;
+    }
+
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1.08,
+          duration: 650,
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 650,
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+
+    return () => loop.stop();
+  }, [alertOrder, pulseAnim]);
 
   // ==========================================
   // FETCH ORDERS FROM DATABASE
@@ -225,8 +313,9 @@ export default function DashboardScreen() {
           if (!silent) {
             setError(
               e.response?.data?.message ||
-              `Unable to load orders (${e.response?.status || 'Network error'
-              }).`,
+                `Unable to load orders (${
+                  e.response?.status || 'Network error'
+                }).`,
             );
           }
         } else if (!silent) {
@@ -259,6 +348,69 @@ export default function DashboardScreen() {
       return () => clearInterval(timer);
     }, [fetchOrders]),
   );
+
+  // ==========================================
+  // POPUP ACTIONS: VIEW DETAILS / CONFIRM / CANCEL
+  // ==========================================
+
+  const handleOpenDetails = () => {
+    stopAudioOnly();
+    setDetailsExpanded(true);
+  };
+
+  const handleOrderDecision = async (
+    nextStatus: 'confirmed' | 'cancelled',
+  ) => {
+    if (!alertOrder || !token || actionLoading) return;
+
+    try {
+      setActionLoading(nextStatus);
+      setPopupFeedback('');
+      stopAudioOnly();
+
+      const res = await api.patch(
+        `/orders/admin/${alertOrder._id}/status`,
+        { orderStatus: nextStatus },
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        },
+      );
+
+      if (!res.data?.success) {
+        throw new Error(
+          res.data?.message || 'Could not update order status.',
+        );
+      }
+
+      setOrders(prev =>
+        prev.map(o =>
+          o._id === alertOrder._id
+            ? { ...o, orderStatus: nextStatus }
+            : o,
+        ),
+      );
+
+      closePopup();
+      fetchOrders(false, true);
+    } catch (err) {
+      console.error('Popup order decision error:', err);
+      if (axios.isAxiosError(err)) {
+        setPopupFeedback(
+          err.response?.data?.message ||
+            'Failed to update order status.',
+        );
+      } else {
+        setPopupFeedback(
+          err instanceof Error
+            ? err.message
+            : 'Something went wrong.',
+        );
+      }
+      setActionLoading(null);
+    }
+  };
 
   // ==========================================
   // DASHBOARD CALCULATIONS
@@ -333,25 +485,29 @@ export default function DashboardScreen() {
   const onlinePct =
     data.totalRevenue > 0
       ? Math.round(
-        (data.onlineRevenue / data.totalRevenue) * 100,
-      )
+          (data.onlineRevenue / data.totalRevenue) * 100,
+        )
       : 0;
 
   const offlinePct =
     data.totalRevenue > 0
       ? Math.round(
-        (data.offlineRevenue / data.totalRevenue) * 100,
-      )
+          (data.offlineRevenue / data.totalRevenue) * 100,
+        )
       : 0;
 
   const go = (path: string) =>
     router.push(path as any);
 
   const logout = async () => {
-    stopRing();
+    closePopup();
     await useAuthStore.getState().logout();
     router.replace('/login');
   };
+
+  const screenshotUrl = resolveScreenshotUrl(
+    alertOrder?.paymentScreenshot,
+  );
 
   // ==========================================
   // DASHBOARD UI
@@ -361,30 +517,271 @@ export default function DashboardScreen() {
     <View style={s.container}>
       <StatusBar barStyle="dark-content" />
 
-      {alertOrder ? (
-        <View style={s.ringBanner}>
-          <View style={{ flex: 1 }}>
-            <Text style={s.ringTitle}>
-              🔔 NEW ONLINE ORDER #{alertOrder._id.slice(-7).toUpperCase()}
-            </Text>
-
-            <Text style={s.ringSub}>
-              {money(Number(alertOrder.totalAmount || 0))} ·{' '}
-              {alertOrder.user?.name || 'Customer'}
-            </Text>
-          </View>
-
-          <TouchableOpacity
-            style={s.stopRingBtn}
-            activeOpacity={0.85}
-            onPress={stopRing}
+      {/* PREMIUM NEW ORDER POPUP MODAL */}
+      <Modal
+        visible={Boolean(alertOrder)}
+        transparent
+        animationType="none"
+        statusBarTranslucent
+        onRequestClose={closePopup}
+      >
+        <View style={s.modalBackdrop}>
+          <Animated.View
+            style={[
+              s.modalCard,
+              {
+                opacity: modalOpacity,
+                transform: [{ scale: modalScale }],
+              },
+            ]}
           >
-            <Text style={s.stopRingText}>
-              STOP RING
-            </Text>
-          </TouchableOpacity>
+            {/* TOP DARK ACCENT HEADER */}
+            <View style={s.modalHeader}>
+              <Animated.View
+                style={[
+                  s.modalBellWrap,
+                  { transform: [{ scale: pulseAnim }] },
+                ]}
+              >
+                <Text style={{ fontSize: 24 }}>🔔</Text>
+              </Animated.View>
+
+              <View style={{ flex: 1 }}>
+                <Text style={s.modalEyebrow}>
+                  INCOMING ONLINE ORDER
+                </Text>
+                <Text style={s.modalTitle}>
+                  Order #{alertOrder?._id.slice(-7).toUpperCase()}
+                </Text>
+                <Text style={s.modalTime}>
+                  {timeText(alertOrder?.createdAt)}
+                </Text>
+              </View>
+
+              <View style={s.modalAmountBadge}>
+                <Text style={s.modalAmountLabel}>TOTAL</Text>
+                <Text style={s.modalAmountText}>
+                  {money(Number(alertOrder?.totalAmount || 0))}
+                </Text>
+              </View>
+            </View>
+
+            {/* COMPACT PROMPT VIEW */}
+            {!detailsExpanded ? (
+              <View style={s.modalCompactBody}>
+                <View style={s.modalSummaryBox}>
+                  <Text style={s.modalCustomerName}>
+                    {alertOrder?.user?.name || 'Online Customer'}
+                  </Text>
+                  {alertOrder?.user?.phone ? (
+                    <Text style={s.modalCustomerMeta}>
+                      📞 {alertOrder.user.phone}
+                    </Text>
+                  ) : null}
+                  <Text style={s.modalItemsPreview} numberOfLines={2}>
+                    {alertOrder?.items
+                      ?.map(
+                        i => `${i.name || 'Item'} × ${i.quantity || 1}`,
+                      )
+                      .join(', ') || 'New customer order received'}
+                  </Text>
+                </View>
+
+                <TouchableOpacity
+                  style={s.primaryPopupBtn}
+                  activeOpacity={0.88}
+                  onPress={handleOpenDetails}
+                >
+                  <Text style={s.primaryPopupBtnText}>
+                    VIEW ORDER DETAILS  ›
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              /* EXPANDED IN-POPUP ORDER DETAILS */
+              <ScrollView
+                style={s.modalScroll}
+                showsVerticalScrollIndicator={false}
+              >
+                {/* CUSTOMER & ADDRESS */}
+                <View style={s.detailBlock}>
+                  <Text style={s.detailBlockLabel}>CUSTOMER DETAILS</Text>
+                  <Text style={s.detailPrimary}>
+                    {alertOrder?.user?.name || 'Online Customer'}
+                  </Text>
+                  {alertOrder?.user?.phone ? (
+                    <Text style={s.detailSecondary}>
+                      Mobile: {alertOrder.user.phone}
+                    </Text>
+                  ) : null}
+                  {alertOrder?.deliveryAddress?.fullAddress ? (
+                    <Text style={s.detailSecondary}>
+                      Address: {alertOrder.deliveryAddress.fullAddress}
+                      {alertOrder.deliveryAddress.landmark
+                        ? ` (${alertOrder.deliveryAddress.landmark})`
+                        : ''}
+                      {alertOrder.deliveryAddress.city
+                        ? `, ${alertOrder.deliveryAddress.city}`
+                        : ''}
+                      {alertOrder.deliveryAddress.pincode
+                        ? ` - ${alertOrder.deliveryAddress.pincode}`
+                        : ''}
+                    </Text>
+                  ) : null}
+                </View>
+
+                {/* ORDER ITEMS */}
+                <View style={s.detailBlock}>
+                  <Text style={s.detailBlockLabel}>ORDERED ITEMS</Text>
+                  {alertOrder?.items?.map((item, idx) => (
+                    <View key={idx} style={s.itemRow}>
+                      <Text style={s.itemName}>
+                        {item.name || 'Item'} × {item.quantity || 1}
+                      </Text>
+                      <Text style={s.itemPrice}>
+                        {money(
+                          Number(item.price || 0) *
+                            Number(item.quantity || 1),
+                        )}
+                      </Text>
+                    </View>
+                  ))}
+
+                  <View style={s.billDivider} />
+
+                  {typeof alertOrder?.subtotal === 'number' ? (
+                    <View style={s.itemRow}>
+                      <Text style={s.detailSecondary}>Subtotal</Text>
+                      <Text style={s.detailSecondary}>
+                        {money(alertOrder.subtotal)}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  {typeof alertOrder?.deliveryFee === 'number' ? (
+                    <View style={s.itemRow}>
+                      <Text style={s.detailSecondary}>Delivery fee</Text>
+                      <Text style={s.detailSecondary}>
+                        {money(alertOrder.deliveryFee)}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  <View style={[s.itemRow, { marginTop: 4 }]}>
+                    <Text style={s.billTotalLabel}>Grand Total</Text>
+                    <Text style={s.billTotalValue}>
+                      {money(Number(alertOrder?.totalAmount || 0))}
+                    </Text>
+                  </View>
+                </View>
+
+                {/* PAYMENT SCREENSHOT SECTION */}
+                <View style={s.detailBlock}>
+                  <View style={s.screenshotHeader}>
+                    <View>
+                      <Text style={s.detailBlockLabel}>
+                        PAYMENT VERIFICATION
+                      </Text>
+                      <Text style={s.detailSecondary}>
+                        Method:{' '}
+                        {statusText(alertOrder?.paymentMethod || 'upi')} ·
+                        Status: {statusText(alertOrder?.paymentStatus)}
+                      </Text>
+                    </View>
+
+                    {screenshotUrl ? (
+                      <TouchableOpacity
+                        style={s.screenshotToggleBtn}
+                        activeOpacity={0.85}
+                        onPress={() =>
+                          setShowScreenshot(prev => !prev)
+                        }
+                      >
+                        <Text style={s.screenshotToggleText}>
+                          {showScreenshot
+                            ? 'HIDE SCREENSHOT'
+                            : 'VIEW PAYMENT SCREENSHOT'}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+
+                  {!screenshotUrl ? (
+                    <Text style={s.detailSecondary}>
+                      No payment screenshot attached.
+                    </Text>
+                  ) : showScreenshot ? (
+                    <View style={s.screenshotFrame}>
+                      <Image
+                        source={{ uri: screenshotUrl }}
+                        style={s.screenshotImage}
+                        resizeMode="contain"
+                      />
+                    </View>
+                  ) : null}
+                </View>
+
+                {popupFeedback ? (
+                  <View style={s.popupErrorBox}>
+                    <Text style={s.popupErrorText}>
+                      {popupFeedback}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {/* CONFIRM / CANCEL ACTIONS */}
+                <View style={s.decisionRow}>
+                  <TouchableOpacity
+                    style={[
+                      s.cancelOrderBtn,
+                      actionLoading && { opacity: 0.6 },
+                    ]}
+                    activeOpacity={0.85}
+                    disabled={Boolean(actionLoading)}
+                    onPress={() => handleOrderDecision('cancelled')}
+                  >
+                    {actionLoading === 'cancelled' ? (
+                      <ActivityIndicator color={C.red} size="small" />
+                    ) : (
+                      <Text style={s.cancelOrderText}>
+                        CANCEL ORDER
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      s.confirmOrderBtn,
+                      actionLoading && { opacity: 0.6 },
+                    ]}
+                    activeOpacity={0.85}
+                    disabled={Boolean(actionLoading)}
+                    onPress={() => handleOrderDecision('confirmed')}
+                  >
+                    {actionLoading === 'confirmed' ? (
+                      <ActivityIndicator color={C.white} size="small" />
+                    ) : (
+                      <Text style={s.confirmOrderText}>
+                        CONFIRM ORDER
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+
+                <TouchableOpacity
+                  style={s.dismissLaterBtn}
+                  disabled={Boolean(actionLoading)}
+                  onPress={closePopup}
+                >
+                  <Text style={s.dismissLaterText}>
+                    Close popup
+                  </Text>
+                </TouchableOpacity>
+              </ScrollView>
+            )}
+          </Animated.View>
         </View>
-      ) : null}
+      </Modal>
 
       <ScrollView
         showsVerticalScrollIndicator={false}
@@ -827,9 +1224,9 @@ export default function DashboardScreen() {
             <Text style={s.syncText}>
               {lastUpdated
                 ? `Last synced ${lastUpdated.toLocaleTimeString('en-IN', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}`
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}`
                 : 'Waiting for sync'}
             </Text>
 
@@ -1119,53 +1516,318 @@ const s = StyleSheet.create({
     backgroundColor: C.bg,
   },
 
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(16, 18, 20, 0.65)',
+    justifyContent: 'center',
+    paddingHorizontal: 18,
+    paddingVertical: 28,
+  },
+
+  modalCard: {
+    backgroundColor: C.white,
+    borderRadius: 24,
+    overflow: 'hidden',
+    maxHeight: '88%',
+    borderWidth: 1,
+    borderColor: C.border,
+    elevation: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.25,
+    shadowRadius: 18,
+  },
+
+  modalHeader: {
+    backgroundColor: C.dark,
+    padding: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+
+  modalBellWrap: {
+    width: 48,
+    height: 48,
+    borderRadius: 16,
+    backgroundColor: C.orangeSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  modalEyebrow: {
+    color: '#FFC45A',
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 1.3,
+  },
+
+  modalTitle: {
+    color: C.white,
+    fontSize: 18,
+    fontWeight: '900',
+    marginTop: 3,
+  },
+
+  modalTime: {
+    color: '#B5B7B0',
+    fontSize: 10,
+    marginTop: 2,
+  },
+
+  modalAmountBadge: {
+    backgroundColor: '#32342F',
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 12,
+    alignItems: 'flex-end',
+  },
+
+  modalAmountLabel: {
+    color: '#FFC45A',
+    fontSize: 8,
+    fontWeight: '900',
+    letterSpacing: 1,
+  },
+
+  modalAmountText: {
+    color: C.white,
+    fontSize: 15,
+    fontWeight: '900',
+    marginTop: 2,
+  },
+
+  modalCompactBody: {
+    padding: 18,
+    gap: 14,
+  },
+
+  modalSummaryBox: {
+    backgroundColor: C.bg,
+    borderRadius: 16,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: C.border,
+    gap: 5,
+  },
+
+  modalCustomerName: {
+    color: C.ink,
+    fontSize: 15,
+    fontWeight: '900',
+  },
+
+  modalCustomerMeta: {
+    color: C.muted,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+
+  modalItemsPreview: {
+    color: C.ink,
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 3,
+  },
+
+  primaryPopupBtn: {
+    backgroundColor: C.orange,
+    paddingVertical: 15,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  primaryPopupBtnText: {
+    color: C.ink,
+    fontSize: 13,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
+
+  modalScroll: {
+    paddingHorizontal: 18,
+    paddingTop: 14,
+  },
+
+  detailBlock: {
+    backgroundColor: C.bg,
+    borderRadius: 16,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: C.border,
+    marginBottom: 12,
+    gap: 6,
+  },
+
+  detailBlockLabel: {
+    color: C.orangeDark,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 1.2,
+  },
+
+  detailPrimary: {
+    color: C.ink,
+    fontSize: 14,
+    fontWeight: '900',
+  },
+
+  detailSecondary: {
+    color: C.muted,
+    fontSize: 11,
+    lineHeight: 16,
+    fontWeight: '600',
+  },
+
+  itemRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+
+  itemName: {
+    color: C.ink,
+    fontSize: 12,
+    fontWeight: '700',
+    flex: 1,
+  },
+
+  itemPrice: {
+    color: C.ink,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+
+  billDivider: {
+    height: 1,
+    backgroundColor: C.border,
+    marginVertical: 6,
+  },
+
+  billTotalLabel: {
+    color: C.ink,
+    fontSize: 13,
+    fontWeight: '900',
+  },
+
+  billTotalValue: {
+    color: C.green,
+    fontSize: 15,
+    fontWeight: '900',
+  },
+
+  screenshotHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+
+  screenshotToggleBtn: {
+    backgroundColor: C.blueSoft,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 9,
+  },
+
+  screenshotToggleText: {
+    color: C.blue,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.5,
+  },
+
+  screenshotFrame: {
+    marginTop: 8,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: C.white,
+    borderWidth: 1,
+    borderColor: C.border,
+    height: 240,
+  },
+
+  screenshotImage: {
+    width: '100%',
+    height: '100%',
+  },
+
+  popupErrorBox: {
+    backgroundColor: C.redSoft,
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 10,
+  },
+
+  popupErrorText: {
+    color: C.red,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+
+  decisionRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 2,
+  },
+
+  cancelOrderBtn: {
+    flex: 1,
+    backgroundColor: C.redSoft,
+    borderWidth: 1,
+    borderColor: '#F2C6C6',
+    paddingVertical: 14,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  cancelOrderText: {
+    color: C.red,
+    fontSize: 11,
+    fontWeight: '900',
+    letterSpacing: 0.6,
+  },
+
+  confirmOrderBtn: {
+    flex: 1.2,
+    backgroundColor: C.green,
+    paddingVertical: 14,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  confirmOrderText: {
+    color: C.white,
+    fontSize: 11,
+    fontWeight: '900',
+    letterSpacing: 0.6,
+  },
+
+  dismissLaterBtn: {
+    alignItems: 'center',
+    paddingVertical: 12,
+    marginBottom: 10,
+  },
+
+  dismissLaterText: {
+    color: C.muted,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+
   header: {
     paddingHorizontal: 22,
-    paddingTop: 62,
+    paddingTop: 22,
     paddingBottom: 19,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-
-  ringBanner: {
-    marginHorizontal: 16,
-    marginTop: 12,
-    padding: 14,
-    borderRadius: 16,
-    backgroundColor: C.red,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    elevation: 10,
-  },
-
-  ringTitle: {
-    color: C.white,
-    fontSize: 12,
-    fontWeight: '900',
-  },
-
-  ringSub: {
-    color: C.white,
-    fontSize: 10,
-    marginTop: 4,
-    fontWeight: '700',
-  },
-
-  stopRingBtn: {
-    backgroundColor: C.white,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 10,
-  },
-
-  stopRingText: {
-    color: C.red,
-    fontSize: 10,
-    fontWeight: '900',
-  },
-
 
   eyebrow: {
     color: C.orangeDark,
