@@ -32,10 +32,10 @@ export async function registerAdminPushToken(authToken: string): Promise<void> {
 
     if (Platform.OS === 'android') {
       try {
-        await Notifications.setNotificationChannelAsync('new-orders', {
+        await Notifications.setNotificationChannelAsync('new-orders-v2', {
           name: 'New Online Orders',
           importance: Notifications.AndroidImportance.MAX,
-          sound: 'default',
+          sound: 'new-order.wav',
           vibrationPattern: [0, 250, 250, 250],
         });
       } catch (channelErr: any) {
