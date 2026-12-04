@@ -9,6 +9,7 @@
     "userInterfaceStyle": "light",
     "android": {
       "package": "in.eatwell.admin",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#111827",
         "foregroundImage": "./assets/images/android-icon-foreground.png"

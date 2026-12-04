@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "601649028392",
+    "project_id": "eatwell-admin",
+    "storage_bucket": "eatwell-admin.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:601649028392:android:cdd0d33e005fa2d89a041d",
+        "android_client_info": {
+          "package_name": "in.eatwell.admin"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDz6njZ2OXlYVDtiR9shRN107pquklVxaI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
