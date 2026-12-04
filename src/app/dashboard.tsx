@@ -88,9 +88,10 @@ const money = (n: number) =>
 const orderType = (o: Order): 'online' | 'offline' =>
   o.orderType?.toLowerCase() === 'offline' ? 'offline' : 'online';
 
-const paid = (o: Order) =>
-  o.paymentStatus?.toLowerCase() === 'paid' &&
-  o.orderStatus !== 'cancelled';
+  const paid = (o: Order) =>
+  o.orderStatus !== 'cancelled' &&
+  (o.paymentStatus?.toLowerCase() === 'paid' ||
+    o.orderStatus?.toLowerCase() === 'delivered');
 
 const statusText = (s?: string) =>
   (s || 'unknown')
@@ -1522,6 +1523,7 @@ const s = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: C.bg,
+    marginTop: 42,
   },
 
   modalBackdrop: {

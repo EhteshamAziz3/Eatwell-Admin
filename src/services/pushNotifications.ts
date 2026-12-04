@@ -1,22 +1,39 @@
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import * as Device from 'expo-device';
-import * as Notifications from 'expo-notifications';
 import { Alert, Platform } from 'react-native';
 
 import api from './api';
 
+type NotificationsModule = typeof import('expo-notifications');
+
 const isExpoGo =
   Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
 
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-    shouldShowBanner: true,
-    shouldShowList: true,
-  }),
-});
+let handlerConfigured = false;
+
+async function getNotificationsSafely(): Promise<NotificationsModule | null> {
+  try {
+    const Notifications = await import('expo-notifications');
+
+    if (!handlerConfigured && typeof Notifications.setNotificationHandler === 'function') {
+      Notifications.setNotificationHandler({
+        handleNotification: async () => ({
+          shouldShowAlert: true,
+          shouldPlaySound: true,
+          shouldSetBadge: false,
+          shouldShowBanner: true,
+          shouldShowList: true,
+        }),
+      });
+      handlerConfigured = true;
+    }
+
+    return Notifications;
+  } catch (err) {
+    console.log('Notifications native module fallback skipped:', err);
+    return null;
+  }
+}
 
 export async function registerAdminPushToken(authToken: string): Promise<void> {
   try {
@@ -27,6 +44,11 @@ export async function registerAdminPushToken(authToken: string): Promise<void> {
         'Push Info',
         'Expo Go detected: remote push token ke liye APK / Dev build chahiye.'
       );
+      return;
+    }
+
+    const Notifications = await getNotificationsSafely();
+    if (!Notifications) {
       return;
     }
 
