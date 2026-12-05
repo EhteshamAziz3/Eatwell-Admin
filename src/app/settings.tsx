@@ -55,7 +55,7 @@ export default function SettingsScreen() {
     const [loggingOut, setLoggingOut] = useState(false);
 
     const previewPlayer = useAudioPlayer(
-        require('../../assets/new-order.wav'),
+        require('../../assets/new_order.wav'),
     );
 
     useEffect(() => {

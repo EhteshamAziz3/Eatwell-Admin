@@ -147,7 +147,7 @@ export default function DashboardScreen() {
   const pushedTokenForSessionRef = useRef<string | null>(null);
 
   const player = useAudioPlayer(
-    require('../../assets/new-order.wav'),
+    require('../../assets/new_order.wav'),
   );
 
   useEffect(() => {

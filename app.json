@@ -34,7 +34,7 @@
         "expo-notifications",
         {
           "sounds": [
-            "./assets/new-order.wav"
+            "./assets/new_order.wav"
           ]
         }
       ]
